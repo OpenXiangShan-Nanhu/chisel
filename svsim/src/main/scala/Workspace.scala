@@ -407,7 +407,11 @@ final class Workspace(
     // Find all the source files by walking the build directory.  The behavior
     // of which directories are visited and which files are included is
     // controlled by fields in `CommonCompilationSettings`.
-    val sourceFiles = scala.collection.mutable.ArrayBuffer.empty[String]
+    val sourcePaths = scala.collection.mutable.LinkedHashSet.empty[Path]
+    val base = workingDirectory.toPath.toAbsolutePath.normalize()
+    commonSettings.additionalSources.foreach { source =>
+      sourcePaths += Workspace.getProjectRootOrCwd.resolve(source).normalize()
+    }
     val fileFilter: PartialFunction[File, Boolean] = commonSettings.fileFilter.orElse { case _ => true }
     val directoryFilter: PartialFunction[File, Boolean] = commonSettings.directoryFilter.orElse { case _: File =>
       true
@@ -416,7 +420,7 @@ final class Workspace(
 
       override def visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult = {
         if (fileFilter(file.toFile))
-          sourceFiles += workingDirectory.toPath().relativize(file).toString()
+          sourcePaths += file.toAbsolutePath.normalize()
         FileVisitResult.CONTINUE
       }
 
@@ -437,8 +441,22 @@ final class Workspace(
 
     }
 
-    for (dir <- Seq(primarySourcesPath, generatedSourcesPath)) {
+    val sourceDirs = backend match {
+      case _: iverilog.Backend => Seq(primarySourcesPath)
+      case _                   => Seq(primarySourcesPath, generatedSourcesPath)
+    }
+    for (dir <- sourceDirs) {
       Files.walkFileTree(Paths.get(dir), new DirectoryVisitor)
+    }
+
+    val sourceFiles = sourcePaths.iterator.map { file =>
+      if (base.getRoot == file.getRoot) base.relativize(file).toString else file.toString
+    }.toVector
+
+    backend match {
+      case icarus: iverilog.Backend =>
+        return icarus.compile(workingDirectory, moduleInfo, parameters, sourceFiles, customSimulationWorkingDirectory, verbose)
+      case _ =>
     }
 
     val traceFileStem = commonSettings.simulationSettings.traceFileStem
@@ -451,7 +469,9 @@ final class Workspace(
     val sourceFilesFilelistWriter = new LineWriter(s"$workingDirectoryPath/sourceFiles.F")
     try {
       val l = sourceFilesFilelistWriter
-      sourceFiles.foreach(l(_))
+      sourceFiles.foreach { file =>
+        l(if (file.exists(_.isWhitespace)) "\"" + file + "\"" else file)
+      }
       l()
     } finally {
       sourceFilesFilelistWriter.close()
