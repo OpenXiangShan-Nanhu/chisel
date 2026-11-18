@@ -71,7 +71,9 @@ case class CommonCompilationSettings(
   directoryFilter:    PartialFunction[File, Boolean] = PartialFunction.empty,
   simulationSettings: CommonSimulationSettings = CommonSimulationSettings.default,
   // @unroll is required to maintain binary compatibility
-  @unroll linkLibraryPaths: Seq[String] = Seq.empty
+  @unroll linkLibraryPaths: Seq[String] = Seq.empty,
+  // Explicit sources are relative to the project root unless absolute.
+  @unroll additionalSources: Seq[String] = Seq.empty
 )
 object CommonCompilationSettings {
   object VerilogPreprocessorDefine {
