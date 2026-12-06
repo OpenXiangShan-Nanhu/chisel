@@ -54,7 +54,8 @@ class ChiselPlugin(val global: Global) extends Plugin {
   val components: List[PluginComponent] = List[PluginComponent](
     new ChiselComponent(global, arguments),
     new BundleComponent(global, arguments),
-    new IdentifierComponent(global, arguments)
+    new IdentifierComponent(global, arguments),
+    new DsvComponent(global, arguments)
   )
 
   override def init(options: List[String], error: String => Unit): Boolean = {

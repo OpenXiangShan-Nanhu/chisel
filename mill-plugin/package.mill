@@ -1,0 +1,26 @@
+package build.`mill-plugin`
+
+import mill.*
+import mill.scalalib.*
+import mill.util.BuildInfo
+import build.*
+
+object `package` extends ScalaModule with ChiselPublishModule {
+  override def artifactName = "mill-chisel"
+  override def platformSuffix = s"_mill${BuildInfo.millBinPlatform}"
+  def scalaVersion = BuildInfo.scalaVersion
+  override def compileMvnDeps = Seq(mvn"com.lihaoyi::mill-libs:${BuildInfo.millVersion}")
+
+  override def generatedSources = Task {
+    val source = Task.dest / "ChiselVersions.scala"
+    os.write(source,
+      s"""package chisel3.mill
+         |
+         |private[mill] trait ChiselVersions {
+         |  final val ScalaVersion = "${v.defaultScalaVersion}"
+         |  final val ChiselVersion = "${publishVersion()}"
+         |}
+         |""".stripMargin)
+    super.generatedSources() :+ PathRef(Task.dest)
+  }
+}

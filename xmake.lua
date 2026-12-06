@@ -1,7 +1,7 @@
 task("jar")
     set_menu {
         usage = "xmake jar",
-        description = "Build the Chisel library, sources and POM under build/maven",
+        description = "Publish Chisel, the compiler plugin and the Mill plugin under build/maven",
         options = {}
     }
     on_run(function ()
@@ -11,7 +11,11 @@ task("jar")
             CHISEL_RELEASE_PLUGIN_VERSION = upstream,
             CHISEL_BUILD_VERSION = upstream .. "-redrisc.1"
         }}
-        local args = {"--no-server", "unipublish[2.13].publishJar"}
+        local args = {
+            "--no-server", "unipublish[2.13].publishJar",
+            "+", "plugin.cross[2.13.18].publishJar",
+            "+", "mill-plugin.publishJar"
+        }
         if is_host("windows") then
             os.execv("powershell", {"-NoProfile", "-Command", "mill", "--%", table.unpack(args)}, opts)
         else
