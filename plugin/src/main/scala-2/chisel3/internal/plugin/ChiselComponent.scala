@@ -183,6 +183,17 @@ class ChiselComponent(val global: Global, arguments: ChiselPluginArguments)
 
     // Method called by the compiler to modify source tree
     override def transform(tree: Tree): Tree = tree match {
+      // A reference function's formal names come from its lambda, not from Scala vals.
+      case fn @ Function(params, body)
+          if params.exists(p => p.symbol.info.typeSymbol.fullName == "chisel3.dsv.verif.SvArgument") =>
+        val names = params.collect {
+          case p if p.symbol.info.typeSymbol.fullName == "chisel3.dsv.verif.SvArgument" && !p.mods.hasFlag(Flag.SYNTHETIC) =>
+            val arg = gen.mkAttributedRef(p.symbol)
+            val seed = stringFromTermName(p.name)
+            localTyper.typed(q"$arg.suggestName($seed)")
+        }
+        treeCopy.Function(fn, params, Block(names, transform(body)).setType(body.tpe))
+
       // Check if a subtree is a candidate
       case dd @ ValDef(mods, name, tpt, rhs) if okVal(dd) =>
         val tpe = inferType(tpt)

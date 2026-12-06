@@ -21,6 +21,24 @@ trait Plugin extends CrossSbtModule with ScalafmtModule with ChiselPublishModule
 
   def moduleDir = super.moduleDir / os.up
 
+  def sharedResolver = Task.Source(moduleDir / os.up / "core" / "src" / "main" / "scala" / "chisel3" /
+    "internal" / "SourceInfoFileResolver.scala")
+
+  // Windows checkouts may contain the Git symlink as a plain text file.
+  override def sources = Task {
+    val resolver = os.rel / "chisel3" / "internal" / "sourceinfo" / "SourceInfoFileResolver.scala"
+    super.sources().map { src =>
+      val link = src.path / resolver
+      if (os.isFile(link) && !os.isLink(link) && os.read(link).startsWith("../")) {
+        val replacement = Task.dest / src.path.last
+        os.copy(src.path, replacement, createFolders = true)
+        os.copy.over(sharedResolver().path,
+          replacement / resolver)
+        PathRef(replacement)
+      } else src
+    }
+  }
+
   // The plugin is compiled for every minor Scala version
   override def crossFullScalaVersion = true
 
