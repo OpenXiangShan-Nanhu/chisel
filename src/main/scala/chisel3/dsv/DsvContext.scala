@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package chisel3.dsv
+
+import chisel3.internal.{Builder, BuilderContextCache, HasId}
+import scala.collection.mutable
+
+private[dsv] object DsvContext {
+  sealed trait Mode
+  case object StatementMode extends Mode
+  case object TypeCapture extends Mode
+  case object PortCapture extends Mode
+  final case class AlwaysMode(kind: String) extends Mode
+
+  private object Sources extends BuilderContextCache.Key[mutable.LinkedHashMap[String, SvSource]]
+  def sources: mutable.LinkedHashMap[String, SvSource] =
+    Builder.contextCache.getOrElseUpdate(Sources, mutable.LinkedHashMap.empty[String, SvSource])
+
+  // Keep distinct canonical texts in the same bucket if their digests collide.
+  type ContentDedup = mutable.HashMap[(String, String), Vector[(String, String)]]
+  private object Dedup extends BuilderContextCache.Key[ContentDedup]
+  def contentDedup: ContentDedup = Builder.contextCache.getOrElseUpdate(Dedup, new ContentDedup)
+
+  def current: Option[SvModule] = Builder.currentModule.collect { case m: SvModule => m }
+  def module: SvModule = current.getOrElse(throw new IllegalArgumentException("DSV statement outside SvModule"))
+
+  private val detached = new scala.util.DynamicVariable(false)
+  def standalone: Boolean = detached.value
+
+  def construct[T <: SvModule](gen: => T): T = Builder.State.guard(Builder.State.save) {
+    Builder.readyForModuleConstr = true
+    detached.withValue(true)(gen)
+  }
+
+  def identifier(name: String): String = {
+    require(name.matches("[A-Za-z_][A-Za-z0-9_$]*"), s"Invalid SV identifier: $name")
+    name
+  }
+}
+
+private[dsv] final class SvBlock {
+  val statements = mutable.ArrayBuffer.empty[SvStmt]
+  private val names = mutable.HashSet.empty[String]
+  private val assigned = mutable.HashMap.empty[HasId, String]
+
+  def name(id: HasId, fallback: => String): String = assigned.getOrElseUpdate(id, {
+    val base = DsvContext.identifier(id.seedOpt.getOrElse(fallback))
+    val name = Iterator.from(0).map(i => if (i == 0) base else s"${base}_$i").find(names.add).get
+    name
+  })
+}
+
+/** DSV names refer to inline SV, which has no FIRRTL targets. */
+private[dsv] trait SvNamed extends HasId with chisel3.experimental.AffectsChiselName {
+  override def toNamed: firrtl.annotations.Named = noTarget()
+  override def toTarget: firrtl.annotations.IsMember = noTarget()
+  override def toAbsoluteTarget: firrtl.annotations.IsMember = noTarget()
+  private def noTarget(): Nothing = throw new UnsupportedOperationException("DSV expressions have no FIRRTL targets")
+}

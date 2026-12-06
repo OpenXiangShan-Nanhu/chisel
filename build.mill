@@ -37,6 +37,7 @@ object v extends Module {
     val j = _root_.upickle.default.read[Map[String, String]](circtJson)
     j("version").stripPrefix("firtool-")
   }
+  val veribleVersion = "v0.0-4306-g230db676"
   val pluginScalaCrossVersions = {
     val scala213: Seq[String] = 0.to(18).map("2.13." + _)
     val scala33:  Seq[String] = 7.to(8).map("3.3." + _)
@@ -317,6 +318,285 @@ object circt extends Module {
   def binDir = Task(installDir() / "bin")
 }
 
+// Build rules for bundling Verible's verible-verilog-format binaries into the Chisel jar
+object verible extends Module {
+  val version = v.veribleVersion
+  val resourcePrefix = "chisel3/dsv/verible"
+
+  val formatFlags: Seq[String] = Seq(
+    "--indentation_spaces=2",
+    "--column_limit=130",
+    "--wrap_spaces=4",
+    "--try_wrap_long_lines=true",
+    "--line_terminator=auto",
+    "--alignment_group_boundary=blank-lines",
+    "--compact_indexing_and_selections=false",
+    "--formal_parameters_indentation=indent",
+    "--port_declarations_indentation=indent",
+    "--named_parameter_indentation=indent",
+    "--named_port_indentation=indent",
+    "--formal_parameters_alignment=align",
+    "--port_declarations_alignment=align",
+    "--parameter_declaration_alignment=align",
+    "--module_net_variable_alignment=align",
+    "--assignment_statement_alignment=align",
+    "--named_parameter_alignment=align",
+    "--named_port_alignment=align",
+    "--case_items_alignment=align",
+    "--struct_union_members_alignment=align",
+    "--enum_assignment_statement_alignment=align",
+    "--distribution_items_alignment=align",
+    "--class_member_variable_alignment=align"
+  )
+
+  def formatConfigContent: String =
+    (Seq(
+      s"# Verible SystemVerilog formatter configuration ($version)",
+      "# Usage: verible-verilog-format --flagfile=verible-format.flags --inplace <file.sv>"
+    ) ++ formatFlags).mkString("\n") + "\n"
+
+  private case class Target(assetSuffix: String, archiveEntry: String, resourceName: String, isZip: Boolean)
+
+  private val targets: Seq[Target] = Seq(
+    Target("win64.zip", "verible-verilog-format.exe", "verible-verilog-format-win-x64", isZip = true),
+    Target("linux-static-x86_64.tar.gz", "verible-verilog-format", "verible-verilog-format-linux-x64", isZip = false),
+    Target("macOS.tar.gz", "verible-verilog-format", "verible-verilog-format-macos-aarch64", isZip = false)
+  )
+
+  private def resolveProxies(): Seq[java.net.Proxy] = {
+    import java.net.{InetSocketAddress, Proxy, URI}
+    def parseProxy(raw: String): Option[Proxy] = {
+      val trimmed = raw.trim
+      if (trimmed.isEmpty) None
+      else {
+        val candidate =
+          if (trimmed.contains("=")) {
+            trimmed.split(";").map(_.trim).find(_.toLowerCase.startsWith("https="))
+              .orElse(trimmed.split(";").map(_.trim).find(_.toLowerCase.startsWith("http=")))
+              .map(s => s.substring(s.indexOf('=') + 1))
+              .getOrElse("")
+          } else trimmed
+        val withScheme = if (candidate.contains("://")) candidate else s"http://$candidate"
+        try {
+          val uri = new URI(withScheme)
+          val host = uri.getHost
+          val port = uri.getPort
+          if (host != null && port > 0) {
+            val kind = if (uri.getScheme.toLowerCase.startsWith("socks")) Proxy.Type.SOCKS else Proxy.Type.HTTP
+            Some(new Proxy(kind, new InetSocketAddress(host, port)))
+          } else None
+        } catch {
+          case _: Exception => None
+        }
+      }
+    }
+    val envProxies = Seq("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+      .flatMap(sys.env.get)
+      .flatMap(parseProxy)
+    val winProxies = if (!scala.util.Properties.isWin) Seq.empty else {
+      try {
+        val regOut = os.proc(
+          "reg", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+        ).call(check = false).out.text()
+        val enabled = regOut.linesIterator.exists(l => l.contains("ProxyEnable") && l.contains("0x1"))
+        if (!enabled) Seq.empty
+        else regOut.linesIterator.find(_.contains("ProxyServer")).flatMap { line =>
+          val parts = line.trim.split("\\s+")
+          if (parts.length >= 3) parseProxy(parts.last) else None
+        }.toSeq
+      } catch {
+        case _: Exception => Seq.empty
+      }
+    }
+    val ordered = if (scala.util.Properties.isWin) winProxies ++ envProxies :+ Proxy.NO_PROXY else envProxies :+ Proxy.NO_PROXY
+    ordered.distinct
+  }
+
+  private def downloadWithRedirects(urlStr: String, dest: os.Path): Unit = {
+    import java.net.{HttpURLConnection, URI}
+    val tmp = dest / os.up / (dest.last + ".part")
+    os.makeDir.all(dest / os.up)
+    val proxies = resolveProxies()
+    var succeeded = false
+    var lastError: Throwable = null
+    val proxyIter = proxies.iterator
+    while (!succeeded && proxyIter.hasNext) {
+      val proxy = proxyIter.next()
+      var attempt = 0
+      while (!succeeded && attempt < 2) {
+        attempt += 1
+        try {
+          var current = urlStr
+          var hops = 0
+          var done = false
+          while (!done) {
+            val url = new URI(current).toURL
+            val conn = (if (proxy == java.net.Proxy.NO_PROXY) url.openConnection() else url.openConnection(proxy))
+              .asInstanceOf[HttpURLConnection]
+            conn.setInstanceFollowRedirects(false)
+            conn.setRequestProperty("User-Agent", "chisel-build")
+            conn.setConnectTimeout(15000)
+            conn.setReadTimeout(120000)
+            val code = conn.getResponseCode
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+              val loc = conn.getHeaderField("Location")
+              conn.disconnect()
+              if (loc == null || hops >= 10) throw new Exception(s"Redirect failed for $urlStr (HTTP $code)")
+              current = new URI(current).resolve(loc).toString
+              hops += 1
+            } else if (code >= 200 && code < 300) {
+              val in = conn.getInputStream
+              try {
+                java.nio.file.Files.copy(in, tmp.toNIO, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+              } finally {
+                in.close()
+                conn.disconnect()
+              }
+              os.move.over(tmp, dest)
+              done = true
+            } else {
+              conn.disconnect()
+              throw new Exception(s"Failed to download $current (HTTP $code)")
+            }
+          }
+          succeeded = true
+        } catch {
+          case t: Throwable =>
+            lastError = t
+            if (attempt < 2) Thread.sleep(500L)
+        }
+      }
+    }
+    if (!succeeded) throw lastError
+  }
+
+  private def extractFromZip(archive: os.Path, entryBaseName: String, dest: os.Path): Unit = {
+    import java.util.zip.ZipInputStream
+    val zis = new ZipInputStream(java.nio.file.Files.newInputStream(archive.toNIO))
+    try {
+      var found = false
+      var entry = zis.getNextEntry
+      while (entry != null && !found) {
+        val base = entry.getName.replace('\\', '/').split('/').lastOption.getOrElse("")
+        if (!entry.isDirectory && base == entryBaseName) {
+          os.makeDir.all(dest / os.up)
+          java.nio.file.Files.copy(zis, dest.toNIO, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+          found = true
+        }
+        zis.closeEntry()
+        if (!found) entry = zis.getNextEntry
+      }
+      if (!found) throw new Exception(s"Entry '$entryBaseName' not found in $archive")
+    } finally zis.close()
+  }
+
+  private def extractFromTarGz(archive: os.Path, entryBaseName: String, dest: os.Path): Unit = {
+    import java.io.{BufferedInputStream, InputStream}
+    import java.nio.charset.StandardCharsets.UTF_8
+    import java.util.zip.GZIPInputStream
+
+    def readFully(in: InputStream, buf: Array[Byte], len: Int): Boolean = {
+      var off = 0
+      while (off < len) {
+        val n = in.read(buf, off, len - off)
+        if (n < 0) return false
+        off += n
+      }
+      true
+    }
+    def skipFully(in: InputStream, total: Long): Unit = {
+      val scratch = new Array[Byte](8192)
+      var rem = total
+      while (rem > 0) {
+        val n = in.read(scratch, 0, math.min(scratch.length.toLong, rem).toInt)
+        if (n < 0) throw new java.io.EOFException(s"Unexpected EOF while skipping in $archive")
+        rem -= n
+      }
+    }
+    def cString(buf: Array[Byte], off: Int, maxLen: Int): String = {
+      var end = off
+      val limit = off + maxLen
+      while (end < limit && buf(end) != 0) end += 1
+      new String(buf, off, end - off, UTF_8)
+    }
+
+    val in = new BufferedInputStream(new GZIPInputStream(java.nio.file.Files.newInputStream(archive.toNIO)))
+    try {
+      val header = new Array[Byte](512)
+      var pendingLongName: Option[String] = None
+      var found = false
+      var eof = false
+      while (!found && !eof) {
+        if (!readFully(in, header, 512) || header.forall(_ == 0)) {
+          eof = true
+        } else {
+          val name = cString(header, 0, 100)
+          val prefix = cString(header, 345, 155)
+          val rawPath = if (prefix.nonEmpty) s"$prefix/$name" else name
+          val sizeStr = cString(header, 124, 12).trim
+          val size = if (sizeStr.isEmpty) 0L else java.lang.Long.parseLong(sizeStr, 8)
+          val pad = (512L - (size % 512L)) % 512L
+          val typeFlag = header(156)
+          if (typeFlag == 'L') {
+            val nameBuf = new Array[Byte](size.toInt)
+            if (!readFully(in, nameBuf, size.toInt)) throw new java.io.EOFException(s"Unexpected EOF in $archive")
+            pendingLongName = Some(cString(nameBuf, 0, nameBuf.length))
+            skipFully(in, pad)
+          } else {
+            val fullPath = pendingLongName.getOrElse(rawPath)
+            pendingLongName = None
+            val isRegular = typeFlag == '0' || typeFlag == 0
+            val base = fullPath.split('/').lastOption.getOrElse("")
+            if (isRegular && base == entryBaseName) {
+              os.makeDir.all(dest / os.up)
+              val out = java.nio.file.Files.newOutputStream(dest.toNIO)
+              try {
+                val buf = new Array[Byte](65536)
+                var rem = size
+                while (rem > 0) {
+                  val n = in.read(buf, 0, math.min(buf.length.toLong, rem).toInt)
+                  if (n < 0) throw new java.io.EOFException(s"Unexpected EOF extracting $entryBaseName from $archive")
+                  out.write(buf, 0, n)
+                  rem -= n
+                }
+              } finally out.close()
+              found = true
+            } else {
+              skipFully(in, size + pad)
+            }
+          }
+        }
+      }
+      if (!found) throw new Exception(s"Entry '$entryBaseName' not found in $archive")
+    } finally in.close()
+  }
+
+  // Persist downloaded archives and extracted binaries keyed by version so repeated builds reuse them.
+  def binariesResourceDir: T[PathRef] = Task(persistent = true) {
+    val downloadsDir = Task.dest / "downloads" / version
+    val resRoot = Task.dest / "resources" / version
+    val binDir = resRoot / os.RelPath(resourcePrefix)
+    targets.foreach { t =>
+      val outBin = binDir / t.resourceName
+      if (!os.exists(outBin)) {
+        val archiveName = s"verible-$version-${t.assetSuffix}"
+        val archivePath = downloadsDir / archiveName
+        if (!os.exists(archivePath)) {
+          val url = s"https://github.com/chipsalliance/verible/releases/download/$version/$archiveName"
+          Task.log.info(s"Downloading $url")
+          downloadWithRedirects(url, archivePath)
+        }
+        val tmpBin = binDir / (t.resourceName + ".tmp")
+        if (t.isZip) extractFromZip(archivePath, t.archiveEntry, tmpBin)
+        else extractFromTarGz(archivePath, t.archiveEntry, tmpBin)
+        os.move.over(tmpBin, outBin)
+        Task.log.info(s"Extracted ${t.resourceName} (${os.size(outBin)} bytes)")
+      }
+    }
+    PathRef(resRoot)
+  }
+}
+
 // TODO: move chisel src to subfolder once we have dropped sbt flow
 object chisel extends Cross[Chisel](v.scalaCrossVersions)
 
@@ -335,6 +615,31 @@ trait Chisel extends CrossSbtModule with HasScala2MacroAnno with HasScalaPlugin 
   }
 
   override def moduleDeps = super.moduleDeps ++ Seq(coreModule, svsimModule)
+
+  override def generatedSources = Task {
+    val file = Task.dest / "chisel3" / "dsv" / "VeribleConfig.scala"
+    val flagsLit = verible.formatFlags.map(f => "\"" + f + "\"").mkString(",\n    ")
+    os.write(
+      file,
+      s"""// SPDX-License-Identifier: Apache-2.0
+         |package chisel3.dsv
+         |
+         |private[dsv] object VeribleConfig {
+         |  val version: String = "${verible.version}"
+         |  val resourcePrefix: String = "/${verible.resourcePrefix}"
+         |  val flags: Seq[String] = Seq(
+         |    $flagsLit
+         |  )
+         |}
+         |""".stripMargin,
+      createFolders = true
+    )
+    super.generatedSources() :+ PathRef(Task.dest)
+  }
+
+  // Bundle the platform verible-verilog-format binaries on the runtime classpath and main jar,
+  // while keeping them out of sourceJar (which aggregates resources(), not localClasspath()).
+  override def localClasspath = Task { super.localClasspath() ++ Seq(verible.binariesResourceDir()) }
 
   def compileMvnDeps = Seq(v.scalatest)
 

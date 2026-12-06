@@ -45,6 +45,9 @@ trait Unipublish extends ChiselCrossModule with ChiselPublishModule with Mima {
     new mill.javalib.publish.LocalM2Publisher(dest).publish(
       pom().path, artifactMetadata(), defaultPublishInfos(sources = true, docs = false)()
     )
+    val configDest = BuildCtx.workspaceRoot / "build" / "verible-format.flags"
+    os.write.over(configDest, verible.formatConfigContent, createFolders = true)
+    Task.log.info(s"Wrote Verible format config to $configDest")
     ()
   }
 

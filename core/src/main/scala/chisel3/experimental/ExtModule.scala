@@ -103,6 +103,8 @@ abstract class ExtModule(
   def this(params: Map[String, Param], knownLayers: Seq[Layer]) =
     this(params, knownLayers, Seq.empty[String])
 
+  protected def _params: Map[String, Param] = params
+
   private[chisel3] override def generateComponent(): Option[Component] = {
     require(!_closed, "Can't generate module more than once")
 
@@ -122,7 +124,7 @@ abstract class ExtModule(
         name,
         firrtlPorts,
         SpecifiedDirection.Unspecified,
-        params,
+        _params,
         getKnownLayers,
         getRequirements
       )
