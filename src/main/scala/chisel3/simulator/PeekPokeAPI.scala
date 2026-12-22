@@ -605,7 +605,7 @@ object PeekPokeAPI {
 
       simulatedModule.willEvaluate()
       if (cycles == 0) {
-        simulatedModule.controller.run(0)
+        simulatedModule.settle()
       } else {
         simulationPort.tick(
           timestepsPerPhase = period / 2,

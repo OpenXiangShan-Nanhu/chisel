@@ -442,7 +442,7 @@ final class Workspace(
     }
 
     val sourceDirs = backend match {
-      case _: iverilog.Backend => Seq(primarySourcesPath)
+      case _: iverilog.Backend | _: questa.Backend => Seq(primarySourcesPath)
       case _                   => Seq(primarySourcesPath, generatedSourcesPath)
     }
     for (dir <- sourceDirs) {
@@ -454,6 +454,8 @@ final class Workspace(
     }.toVector
 
     backend match {
+      case qsim: questa.Backend =>
+        return qsim.compile(workingDirectory, moduleInfo, parameters, sourceFiles, customSimulationWorkingDirectory, verbose)
       case icarus: iverilog.Backend =>
         return icarus.compile(workingDirectory, moduleInfo, parameters, sourceFiles, customSimulationWorkingDirectory, verbose)
       case _ =>

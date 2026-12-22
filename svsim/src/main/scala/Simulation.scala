@@ -131,9 +131,11 @@ object Simulation {
 
     private def readStringOfLength(length: Int): String = {
       val array = new Array[Char](length)
-      val readLength = messageReader.read(array)
-      if (readLength != length) {
-        throw new Exception(s"Expected string of length ${length} but got ${readLength}")
+      var offset = 0
+      while (offset < length) {
+        val n = messageReader.read(array, offset, length - offset)
+        if (n < 0) throw new Exception(s"Expected string of length $length but got $offset")
+        offset += n
       }
       new String(array)
     }
@@ -243,10 +245,12 @@ object Simulation {
       }
     }
 
+    // Drain replies before both pipes fill. Windows anonymous pipes have smaller buffers.
+    // See: https://github.com/chipsalliance/chisel/issues/5128
+    private val maxInFlight = if (File.separatorChar == '\\') 32 else 1000
+
     private[Simulation] def expectNextMessage(f: PartialFunction[Simulation.Message, Unit]) = {
-      // If expectations queue are more than 1000 deep, we force processing to avoid deadlock.
-      // See: https://github.com/chipsalliance/chisel/issues/5128
-      if (conservativeCommandResolution || expectations.size > 1000) {
+      if (conservativeCommandResolution || expectations.size >= maxInFlight) {
         processNextMessage(f)
       } else {
         expectations.enqueue(f)

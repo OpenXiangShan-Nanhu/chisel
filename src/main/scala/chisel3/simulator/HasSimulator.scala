@@ -63,6 +63,24 @@ object HasSimulator {
           }
       }
 
+    /** Use QuestaSim with native SVA and the contracts discovered during elaboration.
+      * With bound contracts, the standard reset sequence also asserts reset at time zero.
+      * Settling after pokes advances one precision tick to evaluate deferred assertions.
+      */
+    def qsim(
+      compilationSettings: svsim.CommonCompilationSettings = svsim.CommonCompilationSettings(),
+      qsimSettings: svsim.questa.Backend.CompilationSettings = svsim.questa.Backend.CompilationSettings()
+    ): HasSimulator = new HasSimulator {
+      override def getSimulator(implicit testingDirectory: HasTestingDirectory): Simulator[svsim.questa.Backend] =
+        new Simulator[svsim.questa.Backend] {
+          override val backend = svsim.questa.Backend.initializeFromProcessEnvironment()
+          override val tag = "qsim"
+          override val commonCompilationSettings = compilationSettings
+          override val backendSpecificCompilationSettings = qsimSettings
+          override val workspacePath = Files.createDirectories(testingDirectory.getDirectory).toString
+        }
+    }
+
     /** A [[HasSimulator]] implementation for a Verilator simulator. */
     def verilator(
       compilationSettings: svsim.CommonCompilationSettings = svsim.CommonCompilationSettings(),

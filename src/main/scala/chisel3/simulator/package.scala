@@ -54,6 +54,8 @@ package object simulator {
     val controller: Simulation.Controller
   ) {
 
+    private[simulator] var hasBoundContracts = false
+
     // -- Port Mapping
 
     private val simulationPorts = ports.map { case (data, port) =>
@@ -93,11 +95,14 @@ package object simulator {
       shouldCompleteInFlightCommands = true
       evaluateBeforeNextPeek = true
     }
+    // Questa evaluates deferred assertions in the postponed region, after "run 0" returns.
+    private[simulator] def settle(): Unit = controller.run(if (hasBoundContracts) 1 else 0)
+
     private[simulator] def willPeek() = {
       shouldCompleteInFlightCommands = true
       if (evaluateBeforeNextPeek) {
         willEvaluate()
-        controller.run(0)
+        settle()
       }
     }
   }
