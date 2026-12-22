@@ -239,7 +239,7 @@ trait Simulator[T <: Backend] {
   }
 
   private def elaborateWithContracts[A](workspace: Workspace)(body: => A): (A, Seq[String]) = backend match {
-    case _: svsim.questa.Backend =>
+    case _: svsim.questa.Backend | _: svsim.vcs.Backend =>
       val dir = Paths.get(workspace.supportArtifactsPath, "dsv")
       chisel3.dsv.SvExporter.withContractSources(dir)(body)
     case _ => (body, Nil)
@@ -315,6 +315,9 @@ trait Simulator[T <: Backend] {
       )
     }
 
+    val autoBind = Option.when(contracts.nonEmpty) {
+      CommonCompilationSettings.VerilogPreprocessorDefine(chisel3.dsv.SvExporter.autoBindMacro)
+    }
     val commonCompilationSettingsUpdated = commonSettingsModifications(
       commonCompilationSettings.copy(
         additionalSources = commonCompilationSettings.additionalSources ++ contracts,
@@ -325,7 +328,8 @@ trait Simulator[T <: Backend] {
           commonCompilationSettings.includeDirs.getOrElse(Seq.empty) ++ primarySourcesDirectories
         ),
         verilogPreprocessorDefines =
-          commonCompilationSettings.verilogPreprocessorDefines ++ settings.preprocessorDefines(elaboratedModule, testbenchPortScope),
+          commonCompilationSettings.verilogPreprocessorDefines ++
+            settings.preprocessorDefines(elaboratedModule, testbenchPortScope) ++ autoBind,
         fileFilter = commonCompilationSettings.fileFilter
           .orElse(settings.verilogLayers.shouldIncludeFile(elaboratedModule)),
         directoryFilter = commonCompilationSettings.directoryFilter.orElse(
