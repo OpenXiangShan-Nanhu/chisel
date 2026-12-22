@@ -62,7 +62,9 @@ trait ResetProcedure[A] extends Stimulus.Type[A] {
     val reset = module.port(_getReset(dut))
     val clock = module.port(_getClock(dut))
 
-    // Run the initialization procedure.
+    // Settle asynchronous state before combinational contracts sample it at time zero.
+    // Keep the normal reset edge after initialization.
+    if (module.hasBoundContracts) reset.set(1)
     controller.run(_period)
     reset.set(0)
     controller.run(_period)

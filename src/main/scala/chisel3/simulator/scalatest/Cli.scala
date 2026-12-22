@@ -95,6 +95,8 @@ object Cli {
                 throw new IllegalArgumentException("Verilator does not support FSDB waveforms.")
               case _: svsim.iverilog.Backend.CompilationSettings =>
                 throw new IllegalArgumentException("Icarus does not support FSDB waveforms.")
+              case _: svsim.questa.Backend.CompilationSettings =>
+                throw new IllegalArgumentException("QuestaSim backend does not support FSDB waveforms.")
             }
         )
     )
@@ -142,6 +144,7 @@ object Cli {
                   }
                 )
               case options: svsim.iverilog.Backend.CompilationSettings => options
+              case options: svsim.questa.Backend.CompilationSettings => options
             }
         )
     )
@@ -184,6 +187,8 @@ object Cli {
                 throw new IllegalArgumentException("Verilator does not support VPD waveforms.")
               case _: svsim.iverilog.Backend.CompilationSettings =>
                 throw new IllegalArgumentException("Icarus does not support VPD waveforms.")
+              case _: svsim.questa.Backend.CompilationSettings =>
+                throw new IllegalArgumentException("QuestaSim backend does not support VPD waveforms.")
             }
         )
     )
@@ -286,6 +291,7 @@ object Cli {
     /** A mapping of simulator names to simulators. */
     protected def cliSimulatorMap: Map[String, HasSimulator] = Map(
       "iverilog" -> HasSimulator.simulators.iverilog(),
+      "qsim" -> HasSimulator.simulators.qsim(),
       "verilator" -> HasSimulator.simulators.verilator(),
       "vcs" -> HasSimulator.simulators.vcs()
     )

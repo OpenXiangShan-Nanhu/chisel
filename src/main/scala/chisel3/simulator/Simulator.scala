@@ -112,12 +112,15 @@ trait Simulator[T <: Backend] {
   private def postProcessLog(workspace: Workspace): Option[Throwable] = {
     val log =
       Paths.get(workspace.absolutePath, s"${workspace.workingDirectoryPrefix}-${tag}", "simulation-log.txt").toFile
-    val lines = scala.io.Source
-      .fromFile(log)
-      .getLines()
-      .zipWithIndex
-      .filter { case (line, _) => backend.assertionFailed.matches(line) }
-      .toSeq
+    val lines = scala.util.Using.resource(scala.io.Source.fromFile(log)) { source =>
+      var includeScope = false
+      source.getLines().zipWithIndex.filter { case (line, _) =>
+        val location = includeScope && line.contains("Time:") && (line.contains("Scope:") || line.contains("Instance:"))
+        val failure = backend.assertionFailed.matches(line)
+        includeScope = failure && backend.isInstanceOf[svsim.questa.Backend]
+        failure || location
+      }.toVector
+    }
 
     Option.when(lines.nonEmpty)(
       new Exceptions.AssertionFailed(
@@ -164,14 +167,15 @@ trait Simulator[T <: Backend] {
     val workspace = new Workspace(path = workspacePath, workingDirectoryPrefix = workingDirectoryPrefix)
     workspace.reset()
     val instanceChoiceOpts = settings.instanceChoices.toFirtoolOptions
-    val elaboratedModule =
+    val (elaboratedModule, contracts) = elaborateWithContracts(workspace) {
       workspace
         .elaborateGeneratedModule(
           () => module,
           args = chiselOptsModifications(chiselOpts).toSeq,
           firtoolArgs = backendFirtoolOptions(settings.verilogLayers) ++ firtoolOptsModifications(firtoolOpts).toSeq ++ instanceChoiceOpts
         )
-    _simulate(workspace, elaboratedModule, settings)(body)
+    }
+    _simulate(workspace, elaboratedModule, settings, contracts)(body)
   }
 
   final def simulateTests[T <: RawModule with HasTests, U](
@@ -191,33 +195,34 @@ trait Simulator[T <: Backend] {
     workspace.reset()
     val filesystem = FileSystems.getDefault()
     val instanceChoiceOpts = settings.instanceChoices.toFirtoolOptions
-    val results = workspace
-      .elaborateAndMakeTestHarnessWorkspaces(
+    val (tests, contracts) = elaborateWithContracts(workspace) {
+      workspace.elaborateAndMakeTestHarnessWorkspaces(
         () => module,
         includeTestGlobs = includeTestGlobs.toSeq,
         args = chiselOptsModifications(chiselOpts).toSeq,
         firtoolArgs = backendFirtoolOptions(settings.verilogLayers) ++ firtoolOptsModifications(firtoolOpts).toSeq ++ instanceChoiceOpts
       )
-      .map { case (testWorkspace, elaboratedTest, elaboratedModule) =>
-        val digest = _simulate(testWorkspace, elaboratedModule, settings)(body)
-        // Try to unpack the result, otherwise figure out what went wrong.
-        // TODO: push this down, i.e. all ChiselSim invocations return a SimulationOutcome
-        val outcome: SimulationOutcome.Type =
-          try {
-            digest.result
-            SimulationOutcome.Success
-          } catch {
-            // Simulation ended due to an aserrtion
-            case assertion: Exceptions.AssertionFailed => SimulationOutcome.Assertion(assertion.simulatorOutput)
-            // Simulation ended because the testharness signaled success=0
-            case _: Exceptions.TestFailed => SimulationOutcome.SignaledFailure
-            // Simulation timed out
-            case to: Exceptions.Timeout => SimulationOutcome.Timeout(to.timesteps)
-            // Simulation did not run correctly
-            case e: Throwable => throw e
-          }
-        SimulatedTest(elaboratedTest, outcome)
-      }
+    }
+    val results = tests.map { case (testWorkspace, elaboratedTest, elaboratedModule) =>
+      val digest = _simulate(testWorkspace, elaboratedModule, settings, contracts)(body)
+      // Try to unpack the result, otherwise figure out what went wrong.
+      // TODO: push this down, i.e. all ChiselSim invocations return a SimulationOutcome
+      val outcome: SimulationOutcome.Type =
+        try {
+          digest.result
+          SimulationOutcome.Success
+        } catch {
+          // Simulation ended due to an aserrtion
+          case assertion: Exceptions.AssertionFailed => SimulationOutcome.Assertion(assertion.simulatorOutput)
+          // Simulation ended because the testharness signaled success=0
+          case _: Exceptions.TestFailed => SimulationOutcome.SignaledFailure
+          // Simulation timed out
+          case to: Exceptions.Timeout => SimulationOutcome.Timeout(to.timesteps)
+          // Simulation did not run correctly
+          case e: Throwable => throw e
+        }
+      SimulatedTest(elaboratedTest, outcome)
+    }
 
     val failures = results.filter(!_.success)
     if (failures.nonEmpty) {
@@ -233,10 +238,18 @@ trait Simulator[T <: Backend] {
     }
   }
 
+  private def elaborateWithContracts[A](workspace: Workspace)(body: => A): (A, Seq[String]) = backend match {
+    case _: svsim.questa.Backend =>
+      val dir = Paths.get(workspace.supportArtifactsPath, "dsv")
+      chisel3.dsv.SvExporter.withContractSources(dir)(body)
+    case _ => (body, Nil)
+  }
+
   private def _simulate[T <: RawModule, U](
     workspace:        Workspace,
     elaboratedModule: ElaboratedModule[T],
-    settings:         Settings[T] = Settings.defaultRaw[T]
+    settings:         Settings[T],
+    contracts:        Seq[String]
   )(body: (SimulatedModule[T]) => U)(
     implicit chiselOptsModifications: ChiselOptionsModifications,
     firtoolOptsModifications:         FirtoolOptionsModifications,
@@ -304,6 +317,7 @@ trait Simulator[T <: Backend] {
 
     val commonCompilationSettingsUpdated = commonSettingsModifications(
       commonCompilationSettings.copy(
+        additionalSources = commonCompilationSettings.additionalSources ++ contracts,
         // Append to the include directorires based on what the
         // workspace indicates is the path for primary sources.  This
         // ensures that `` `include `` directives can be resolved.
@@ -326,9 +340,9 @@ trait Simulator[T <: Backend] {
       )
     )
 
-    // Icarus generates its VPI harness at compile time; it does not use the DPI sources.
-    if (!backend.isInstanceOf[svsim.iverilog.Backend]) {
-      workspace.generateAdditionalSources(timescale = commonCompilationSettingsUpdated.defaultTimescale)
+    backend match {
+      case _: svsim.iverilog.Backend | _: svsim.questa.Backend => // These backends generate their own harness.
+      case _ => workspace.generateAdditionalSources(timescale = commonCompilationSettingsUpdated.defaultTimescale)
     }
 
     // Compile the design.  Early exit if the compilation fails for any reason.
@@ -370,6 +384,7 @@ trait Simulator[T <: Backend] {
         elaboratedModule = elaboratedModule,
         traceEnabled = commonCompilationSettingsUpdated.simulationSettings.enableWavesAtTimeZero
       ) { (module: SimulatedModule[T]) =>
+        module.hasBoundContracts = contracts.nonEmpty
         val outcome = body(module)
         module.completeSimulation()
         outcome
